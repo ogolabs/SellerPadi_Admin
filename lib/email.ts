@@ -256,8 +256,9 @@ export async function sendAdminPartnerApprovalNotification(
     const isNigeria = country === "NG" || partner.payoutCurrency === "NGN";
     const minPayoutDisplay = isNigeria ? "₦5,000 NGN" : "$25 USD";
 
-    const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://app.sellerpadi.com";
-    const partnerPortalUrl = `${APP_URL}/partners/dashboard`;
+    const APP_URL = (process.env.NEXT_PUBLIC_APP_URL || "https://app.sellerpadi.com").replace(/\/+$/, "");
+    const PARTNERS_URL = (process.env.NEXT_PUBLIC_PARTNERS_URL || "https://partners.sellerpadi.com").replace(/\/+$/, "");
+    const partnerPortalUrl = `${PARTNERS_URL}/dashboard`;
     const referralLink = `${APP_URL}/onboarding?ref=${partnerCode}`;
     const partnerWhatsappGroupUrl = "https://chat.whatsapp.com/ELhkyUUcozfGBB7PJEs2us";
 
@@ -437,7 +438,7 @@ export async function sendAdminPartnerApprovalNotification(
     }
 
     if (phone) {
-      const smsText = `Congratulations ${fullName}! Your SellerPadi Partner application is approved. Your promo code is ${partnerCode}. Start earning 20% recurring share at app.sellerpadi.com/partners/dashboard. Support: support@sellerpadi.com`;
+      const smsText = `Congratulations ${fullName}! Your SellerPadi Partner application is approved. Your promo code is ${partnerCode}. Start earning 20% recurring share at partners.sellerpadi.com/dashboard. Support: support@sellerpadi.com`;
       const sent = await sendTermiiAdminSms(phone, smsText);
       return { sent, channel: "sms" };
     }
