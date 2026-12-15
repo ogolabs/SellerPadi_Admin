@@ -259,6 +259,7 @@ export async function sendAdminPartnerApprovalNotification(
     const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://app.sellerpadi.com";
     const partnerPortalUrl = `${APP_URL}/partners/dashboard`;
     const referralLink = `${APP_URL}/onboarding?ref=${partnerCode}`;
+    const partnerWhatsappGroupUrl = "https://chat.whatsapp.com/ELhkyUUcozfGBB7PJEs2us";
 
     if (email) {
       const token = getZeptoToken();
@@ -378,6 +379,22 @@ export async function sendAdminPartnerApprovalNotification(
           <a href="${partnerPortalUrl}" style="display: inline-block; background-color: #155EEF; color: #FFFFFF; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 12px;">
             Open Partner Portal &rarr;
           </a>
+        </div>
+
+        <!-- Partner WhatsApp Community Box -->
+        <div style="background-color: #F0FDF4; border: 1px solid #BBF7D0; border-radius: 12px; padding: 20px; margin: 0 0 24px 0; text-align: center;">
+          <p style="margin: 0 0 6px 0; font-size: 13px; font-weight: 700; color: #0F172A;">
+            Join the SellerPadi Partners WhatsApp Group
+          </p>
+          <p style="margin: 0 0 14px 0; font-size: 13px; color: #334155; line-height: 1.5;">
+            Connect with fellow partners, get product updates, share sales tips, and receive direct support from our team.
+          </p>
+          <a href="${partnerWhatsappGroupUrl}" style="display: inline-block; background-color: #059669; color: #FFFFFF; font-size: 13px; font-weight: 700; text-decoration: none; padding: 11px 22px; border-radius: 10px;">
+            Join Partners WhatsApp Group &rarr;
+          </a>
+          <p style="margin: 12px 0 0 0; font-size: 11px; color: #64748B; word-break: break-all;">
+            Or copy link: <a href="${partnerWhatsappGroupUrl}" style="color: #059669; text-decoration: underline;">${partnerWhatsappGroupUrl}</a>
+          </p>
         </div>
 
         <p style="margin: 16px 0 0 0; font-size: 12px; color: #64748B;">
