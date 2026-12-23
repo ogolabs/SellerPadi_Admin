@@ -1,11 +1,62 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
-import { connectAdminDb, AdminPartnerPayout, AdminPartner, AdminNotification, AdminUser } from "@/lib/db";
+import mongoose from "mongoose";
+import {
+  connectAdminDb,
+  AdminPartnerPayout,
+  AdminPartner,
+  AdminNotification,
+  AdminUser,
+  type IAdminPartnerPayoutDoc,
+} from "@/lib/db";
+import {
+  ADMIN_COOKIE_NAME,
+  verifyAdminSessionToken,
+  type AdminSessionPayload,
+} from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
+class PayoutHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function isDuplicateKeyError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: number }).code === 11000
+  );
+}
+
+function isTransactionUnsupportedError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const code = "code" in err ? (err as { code?: number }).code : undefined;
+  const msg = err instanceof Error ? err.message : "";
+  return (
+    code === 20 ||
+    msg.includes("Transaction numbers are only allowed on a replica set")
+  );
+}
+
+async function requireAdminSession(req: NextRequest): Promise<AdminSessionPayload | null> {
+  const token = req.cookies.get(ADMIN_COOKIE_NAME)?.value;
+  if (!token) return null;
+  return verifyAdminSessionToken(token);
+}
+
 export async function GET(req: NextRequest) {
   try {
+    const adminSession = await requireAdminSession(req);
+    if (!adminSession) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     await connectAdminDb();
 
     const { searchParams } = new URL(req.url);
@@ -46,41 +97,63 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    await connectAdminDb();
-    const body = await req.json();
-    const { payoutId, action, transferReference, txHash, adminNotes, adminEmail } = body;
-
-    if (!payoutId || !["approve", "reject"].includes(action)) {
-      return NextResponse.json({ error: "payoutId and valid action ('approve' | 'reject') are required" }, { status: 400 });
+    const adminSession = await requireAdminSession(req);
+    if (!adminSession) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const payout = await AdminPartnerPayout.findById(payoutId);
-    if (!payout) {
+    await connectAdminDb();
+    const body = (await req.json()) as {
+      payoutId?: string;
+      action?: string;
+      transferReference?: string;
+      txHash?: string;
+      adminNotes?: string;
+    };
+    const { payoutId, action, transferReference, txHash, adminNotes } = body;
+
+    if (!payoutId || (action !== "approve" && action !== "reject")) {
+      return NextResponse.json(
+        { error: "payoutId and valid action ('approve' | 'reject') are required" },
+        { status: 400 }
+      );
+    }
+
+    const existingPayout = await AdminPartnerPayout.findById(payoutId).lean();
+    if (!existingPayout) {
       return NextResponse.json({ error: "Payout request not found" }, { status: 404 });
     }
 
-    if (payout.status !== "pending") {
-      return NextResponse.json({ error: `Cannot process payout that is already ${payout.status}` }, { status: 400 });
+    if (existingPayout.status !== "pending") {
+      return NextResponse.json(
+        { error: `Cannot process payout that is already ${existingPayout.status}` },
+        { status: 409 }
+      );
     }
 
-    const partner = await AdminPartner.findById(payout.partnerId);
+    const partner = await AdminPartner.findById(existingPayout.partnerId).lean();
     if (!partner) {
       return NextResponse.json({ error: "Linked partner not found" }, { status: 404 });
     }
 
     const now = new Date();
-    const isNgn = payout.currency === "NGN";
-    const isCrypto = payout.payoutMethod === "crypto" || (!isNgn && Boolean(payout.cryptoDetails?.walletAddress));
+    const isNgn = existingPayout.currency === "NGN";
+    const isCrypto =
+      existingPayout.payoutMethod === "crypto" ||
+      (!isNgn && Boolean(existingPayout.cryptoDetails?.walletAddress));
+
+    let resolvedTxHash: string | null = null;
+    let resolvedTransferRef: string | null = null;
 
     if (action === "approve") {
-      let resolvedTxHash: string | null = null;
-      let resolvedTransferRef: string | null = null;
-
       if (isCrypto) {
         const rawTx = String(txHash || transferReference || "").trim();
         if (!rawTx || !/^0x[a-fA-F0-9]{64}$/.test(rawTx)) {
           return NextResponse.json(
-            { error: "Valid Electroneum transaction hash (0x... 64 hex characters) is required to approve crypto payout" },
+            {
+              error:
+                "Valid Electroneum transaction hash (0x... 64 hex characters) is required to approve crypto payout",
+            },
             { status: 400 }
           );
         }
@@ -88,32 +161,112 @@ export async function POST(req: NextRequest) {
         resolvedTransferRef = rawTx;
       } else {
         if (!transferReference || !String(transferReference).trim()) {
-          return NextResponse.json({ error: "Transfer reference is required to approve manual payout" }, { status: 400 });
+          return NextResponse.json(
+            { error: "Transfer reference is required to approve manual payout" },
+            { status: 400 }
+          );
         }
         resolvedTransferRef = String(transferReference).trim();
       }
+    }
 
-      payout.status = "paid";
-      payout.transferReference = resolvedTransferRef;
-      if (resolvedTxHash) {
-        payout.txHash = resolvedTxHash;
+    const executeSettlement = async (
+      mongoSession: mongoose.ClientSession | null
+    ): Promise<IAdminPartnerPayoutDoc> => {
+      const sessionOpts = mongoSession ? { session: mongoSession } : undefined;
+      const setFields: Record<string, unknown> =
+        action === "approve"
+          ? {
+              status: "paid",
+              transferReference: resolvedTransferRef,
+              ...(resolvedTxHash ? { txHash: resolvedTxHash } : {}),
+              adminNotes: adminNotes?.trim() || null,
+              processedAt: now,
+              processedBy: {
+                email: adminSession.email,
+                name: "Mission Control Admin",
+              },
+            }
+          : {
+              status: "rejected",
+              adminNotes: adminNotes?.trim() || "Rejected by administrator",
+              processedAt: now,
+              processedBy: {
+                email: adminSession.email,
+                name: "Mission Control Admin",
+              },
+            };
+
+      const updatedPayout = await AdminPartnerPayout.findOneAndUpdate(
+        { _id: payoutId, status: "pending" },
+        { $set: setFields },
+        { new: true, ...sessionOpts }
+      );
+
+      if (!updatedPayout) {
+        throw new PayoutHttpError(
+          "Payout request has already been processed or is no longer pending",
+          409
+        );
       }
-      payout.adminNotes = adminNotes?.trim() || null;
-      payout.processedAt = now;
-      payout.processedBy = {
-        email: adminEmail?.trim() || "admin@sellerpadi.com",
-        name: "Mission Control Admin",
-      };
-      await payout.save();
 
-      // Update partner ledger: increment totalPaid
-      const incUpdate = isNgn
-        ? { "earnings.totalPaidNgn": payout.amount }
-        : { "earnings.totalPaidUsd": payout.amount };
+      if (action === "approve") {
+        const incUpdate = isNgn
+          ? { "earnings.totalPaidNgn": updatedPayout.amount }
+          : { "earnings.totalPaidUsd": updatedPayout.amount };
 
-      await AdminPartner.updateOne({ _id: partner._id }, { $inc: incUpdate });
+        await AdminPartner.updateOne({ _id: updatedPayout.partnerId }, { $inc: incUpdate }, sessionOpts);
+      } else {
+        // Restore partner unpaid balance accurately (respecting multi-currency converted amounts if present)
+        const incUpdate: Record<string, number> = {};
+        const hasOriginalSplit =
+          typeof updatedPayout.originalUnpaidNgn === "number" ||
+          typeof updatedPayout.originalUnpaidUsd === "number";
 
-      // Dispatch in-app notification to partner
+        if (hasOriginalSplit) {
+          if (typeof updatedPayout.originalUnpaidNgn === "number" && updatedPayout.originalUnpaidNgn > 0) {
+            incUpdate["earnings.unpaidBalanceNgn"] = updatedPayout.originalUnpaidNgn;
+          }
+          if (typeof updatedPayout.originalUnpaidUsd === "number" && updatedPayout.originalUnpaidUsd > 0) {
+            incUpdate["earnings.unpaidBalanceUsd"] = updatedPayout.originalUnpaidUsd;
+          }
+        } else if (isNgn) {
+          incUpdate["earnings.unpaidBalanceNgn"] = updatedPayout.amount;
+        } else {
+          incUpdate["earnings.unpaidBalanceUsd"] = updatedPayout.amount;
+        }
+
+        if (Object.keys(incUpdate).length > 0) {
+          await AdminPartner.updateOne({ _id: updatedPayout.partnerId }, { $inc: incUpdate }, sessionOpts);
+        }
+      }
+
+      return updatedPayout;
+    };
+
+    let updatedPayout: IAdminPartnerPayoutDoc | undefined;
+    const mongoSession = await mongoose.startSession();
+    try {
+      await mongoSession.withTransaction(async () => {
+        updatedPayout = await executeSettlement(mongoSession);
+      });
+    } catch (txErr: unknown) {
+      if (isTransactionUnsupportedError(txErr)) {
+        // Standalone MongoDB fallback: still guarded by atomic findOneAndUpdate({ _id, status: "pending" })
+        updatedPayout = await executeSettlement(null);
+      } else {
+        throw txErr;
+      }
+    } finally {
+      await mongoSession.endSession();
+    }
+
+    if (!updatedPayout) {
+      return NextResponse.json({ error: "Failed to process payout request" }, { status: 500 });
+    }
+
+    if (action === "approve") {
+      // Dispatch in-app notification to partner only after settlement succeeds
       try {
         let recipientAddress = (partner.userId || String(partner._id)).toLowerCase();
         if (partner.userId) {
@@ -131,18 +284,18 @@ export async function POST(req: NextRequest) {
           else if (userDoc?._id) recipientAddress = String(userDoc._id).toLowerCase();
         }
 
-        const tokenSymbol = payout.cryptoDetails?.token || "USDC";
+        const tokenSymbol = updatedPayout.cryptoDetails?.token || "USDC";
         const notifTitle = isCrypto
-          ? `Payout Disbursed: $${payout.amount.toLocaleString()} in ${tokenSymbol}`
-          : `Payout Disbursed: ${payout.currency} ${payout.amount.toLocaleString()}`;
+          ? `Payout Disbursed: $${updatedPayout.amount.toLocaleString()} in ${tokenSymbol}`
+          : `Payout Disbursed: ${updatedPayout.currency} ${updatedPayout.amount.toLocaleString()}`;
         const notifMessage = isCrypto
-          ? `Your referral payout of $${payout.amount.toLocaleString()} in Hyperlane ${tokenSymbol} has been sent to your Electroneum wallet (Tx: ${resolvedTxHash}).`
-          : `Your payout of ${payout.currency} ${payout.amount.toLocaleString()} has been approved and sent to your bank account (Ref: ${resolvedTransferRef}).`;
+          ? `Your referral payout of $${updatedPayout.amount.toLocaleString()} in Hyperlane ${tokenSymbol} has been sent to your Electroneum wallet (Tx: ${resolvedTxHash}).`
+          : `Your payout of ${updatedPayout.currency} ${updatedPayout.amount.toLocaleString()} has been approved and sent to your bank account (Ref: ${resolvedTransferRef}).`;
 
         await AdminNotification.create({
           _id: crypto.randomUUID(),
           ownerAddress: recipientAddress,
-          registrationId: String(payout._id),
+          registrationId: String(updatedPayout._id),
           type: "partner_payout_processed",
           title: notifTitle,
           message: notifMessage,
@@ -157,47 +310,27 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         message: isCrypto
-          ? `Payout of $${payout.amount.toLocaleString()} in Hyperlane ${payout.cryptoDetails?.token || "USDC"} approved and marked as Paid.`
-          : `Payout of ${payout.currency} ${payout.amount.toLocaleString()} approved and marked as Paid.`,
-        payout,
+          ? `Payout of $${updatedPayout.amount.toLocaleString()} in Hyperlane ${updatedPayout.cryptoDetails?.token || "USDC"} approved and marked as Paid.`
+          : `Payout of ${updatedPayout.currency} ${updatedPayout.amount.toLocaleString()} approved and marked as Paid.`,
+        payout: updatedPayout,
       });
     }
 
-    if (action === "reject") {
-      payout.status = "rejected";
-      payout.adminNotes = adminNotes?.trim() || "Rejected by administrator";
-      payout.processedAt = now;
-      payout.processedBy = {
-        email: adminEmail?.trim() || "admin@sellerpadi.com",
-        name: "Mission Control Admin",
-      };
-      await payout.save();
-
-      // Restore partner unpaid balance accurately (respecting multi-currency converted amounts if present)
-      const incUpdate: Record<string, number> = {};
-      if (typeof payout.originalUnpaidNgn === "number" && payout.originalUnpaidNgn > 0) {
-        incUpdate["earnings.unpaidBalanceNgn"] = payout.originalUnpaidNgn;
-      } else if (isNgn) {
-        incUpdate["earnings.unpaidBalanceNgn"] = payout.amount;
-      }
-
-      if (typeof payout.originalUnpaidUsd === "number" && payout.originalUnpaidUsd > 0) {
-        incUpdate["earnings.unpaidBalanceUsd"] = payout.originalUnpaidUsd;
-      } else if (!isNgn) {
-        incUpdate["earnings.unpaidBalanceUsd"] = payout.amount;
-      }
-
-      await AdminPartner.updateOne({ _id: partner._id }, { $inc: incUpdate });
-
-      return NextResponse.json({
-        success: true,
-        message: `Payout request rejected and balance restored to partner wallet.`,
-        payout,
-      });
-    }
-
-    return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
+    return NextResponse.json({
+      success: true,
+      message: `Payout request rejected and balance restored to partner wallet.`,
+      payout: updatedPayout,
+    });
   } catch (err: unknown) {
+    if (err instanceof PayoutHttpError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    if (isDuplicateKeyError(err)) {
+      return NextResponse.json(
+        { error: "This transfer reference or transaction hash has already been used for another payout." },
+        { status: 409 }
+      );
+    }
     const message = err instanceof Error ? err.message : "Internal server error";
     console.error("Admin payouts POST error:", err);
     return NextResponse.json({ error: message }, { status: 500 });

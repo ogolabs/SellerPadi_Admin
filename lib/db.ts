@@ -1045,6 +1045,20 @@ const AdminPartnerPayoutSchema = new Schema<IAdminPartnerPayoutDoc>(
   { timestamps: true, collection: "partnerpayouts", strict: false }
 );
 
+// Enforce at most one active (pending or processing) payout per partner at the database engine level
+AdminPartnerPayoutSchema.index(
+  { partnerId: 1 },
+  { unique: true, partialFilterExpression: { status: { $in: ["pending", "processing"] } } }
+);
+AdminPartnerPayoutSchema.index(
+  { transferReference: 1 },
+  { unique: true, partialFilterExpression: { transferReference: { $type: "string" } } }
+);
+AdminPartnerPayoutSchema.index(
+  { txHash: 1 },
+  { unique: true, partialFilterExpression: { txHash: { $type: "string" } } }
+);
+
 export const AdminPartnerPayout: Model<IAdminPartnerPayoutDoc> =
   mongoose.models.AdminPartnerPayout || mongoose.model<IAdminPartnerPayoutDoc>("AdminPartnerPayout", AdminPartnerPayoutSchema, "partnerpayouts");
 

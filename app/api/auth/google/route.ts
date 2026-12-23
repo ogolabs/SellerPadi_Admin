@@ -28,11 +28,20 @@ export async function POST(request: Request) {
       );
     }
 
+    const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim();
+    if (!googleClientId) {
+      return NextResponse.json(
+        { error: "Google OAuth client ID is not configured." },
+        { status: 503 }
+      );
+    }
+
     // Cryptographically verify Google ID token against official Google JWKS
     let payload;
     try {
       const result = await jwtVerify(rawCredential, GOOGLE_JWKS, {
         issuer: ["https://accounts.google.com", "accounts.google.com"],
+        audience: googleClientId,
         clockTolerance: 15, // 15s clock drift leeway
       });
       payload = result.payload;
@@ -41,6 +50,13 @@ export async function POST(request: Request) {
       console.error("[Google Auth Error] Token verification failed:", msg);
       return NextResponse.json(
         { error: `Google credential verification failed: ${msg}` },
+        { status: 401 }
+      );
+    }
+
+    if (payload.email_verified !== true) {
+      return NextResponse.json(
+        { error: "Google account email is not verified." },
         { status: 401 }
       );
     }
