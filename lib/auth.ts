@@ -6,7 +6,10 @@ export const ADMIN_COOKIE_NAME = "SellerPadi_admin_session";
 export const ADMIN_SESSION_DURATION_SECONDS = 180 * 24 * 60 * 60; // 6 months (~180 days = 15,552,000 seconds)
 
 function getSecretKey(): Uint8Array {
-  const secret = process.env.ADMIN_SESSION_SECRET || "SellerPadi_admin_internal_secret_key_change_in_production_min_32_chars";
+  const secret = process.env.ADMIN_SESSION_SECRET?.trim();
+  if (!secret || secret.length < 32) {
+    throw new Error("ADMIN_SESSION_SECRET must be configured with at least 32 characters");
+  }
   return new TextEncoder().encode(secret);
 }
 
@@ -39,7 +42,7 @@ export function getAuthorizedAdminEmails(): string[] {
   }
 
   if (!raw) {
-    raw = "adesholatajudeen1@gmail.com,support@sellerpadi.com";
+    return [];
   }
 
   // Parse, strip surrounding quotes, trim, lowercase

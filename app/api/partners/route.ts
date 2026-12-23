@@ -6,11 +6,23 @@ import {
   AdminSystemConfig,
 } from "@/lib/db";
 import { sendAdminPartnerApprovalNotification } from "@/lib/email";
+import { ADMIN_COOKIE_NAME, verifyAdminSessionToken } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
+async function requireAdminSession(req: NextRequest): Promise<boolean> {
+  const token = req.cookies.get(ADMIN_COOKIE_NAME)?.value;
+  if (!token) return false;
+  const session = await verifyAdminSessionToken(token);
+  return session !== null;
+}
+
 export async function GET(req: NextRequest) {
   try {
+    if (!(await requireAdminSession(req))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     await connectAdminDb();
 
     const { searchParams } = new URL(req.url);
@@ -112,6 +124,10 @@ export async function GET(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
+    if (!(await requireAdminSession(req))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     await connectAdminDb();
     const body = await req.json();
 
@@ -166,6 +182,10 @@ export async function PATCH(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
+    if (!(await requireAdminSession(req))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     await connectAdminDb();
     const body = await req.json();
     const { partnerId, status, adminNotes } = body;
