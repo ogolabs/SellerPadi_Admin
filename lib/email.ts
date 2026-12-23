@@ -256,9 +256,11 @@ export async function sendAdminPartnerApprovalNotification(
     const isNigeria = country === "NG" || partner.payoutCurrency === "NGN";
     const minPayoutDisplay = isNigeria ? "₦5,000 NGN" : "$25 USD";
 
-    const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://app.sellerpadi.com";
-    const partnerPortalUrl = `${APP_URL}/partners/dashboard`;
+    const APP_URL = (process.env.NEXT_PUBLIC_APP_URL || "https://app.sellerpadi.com").replace(/\/+$/, "");
+    const PARTNERS_URL = (process.env.NEXT_PUBLIC_PARTNERS_URL || "https://partners.sellerpadi.com").replace(/\/+$/, "");
+    const partnerPortalUrl = `${PARTNERS_URL}/dashboard`;
     const referralLink = `${APP_URL}/onboarding?ref=${partnerCode}`;
+    const partnerWhatsappGroupUrl = "https://chat.whatsapp.com/ELhkyUUcozfGBB7PJEs2us";
 
     if (email) {
       const token = getZeptoToken();
@@ -380,6 +382,22 @@ export async function sendAdminPartnerApprovalNotification(
           </a>
         </div>
 
+        <!-- Partner WhatsApp Community Box -->
+        <div style="background-color: #F0FDF4; border: 1px solid #BBF7D0; border-radius: 12px; padding: 20px; margin: 0 0 24px 0; text-align: center;">
+          <p style="margin: 0 0 6px 0; font-size: 13px; font-weight: 700; color: #0F172A;">
+            Join the SellerPadi Partners WhatsApp Group
+          </p>
+          <p style="margin: 0 0 14px 0; font-size: 13px; color: #334155; line-height: 1.5;">
+            Connect with fellow partners, get product updates, share sales tips, and receive direct support from our team.
+          </p>
+          <a href="${partnerWhatsappGroupUrl}" style="display: inline-block; background-color: #059669; color: #FFFFFF; font-size: 13px; font-weight: 700; text-decoration: none; padding: 11px 22px; border-radius: 10px;">
+            Join Partners WhatsApp Group &rarr;
+          </a>
+          <p style="margin: 12px 0 0 0; font-size: 11px; color: #64748B; word-break: break-all;">
+            Or copy link: <a href="${partnerWhatsappGroupUrl}" style="color: #059669; text-decoration: underline;">${partnerWhatsappGroupUrl}</a>
+          </p>
+        </div>
+
         <p style="margin: 16px 0 0 0; font-size: 12px; color: #64748B;">
           Have questions or enterprise partnership inquiries? Contact our partner desk at <a href="mailto:support@sellerpadi.com" style="color: #2563EB; text-decoration: none;">support@sellerpadi.com</a>.
         </p>
@@ -420,7 +438,7 @@ export async function sendAdminPartnerApprovalNotification(
     }
 
     if (phone) {
-      const smsText = `Congratulations ${fullName}! Your SellerPadi Partner application is approved. Your promo code is ${partnerCode}. Start earning 20% recurring share at app.sellerpadi.com/partners/dashboard. Support: support@sellerpadi.com`;
+      const smsText = `Congratulations ${fullName}! Your SellerPadi Partner application is approved. Your promo code is ${partnerCode}. Start earning 20% recurring share at partners.sellerpadi.com/dashboard. Support: support@sellerpadi.com`;
       const sent = await sendTermiiAdminSms(phone, smsText);
       return { sent, channel: "sms" };
     }

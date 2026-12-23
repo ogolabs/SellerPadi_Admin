@@ -1,4 +1,5 @@
 import { connectAdminDb, AdminSystemConfig } from "@/lib/db";
+import { validateSafeWebhookUrl } from "@/lib/ssrf";
 
 export interface IProviderAlertsSettings {
   termiiMinBalanceNgn: number;
@@ -114,7 +115,8 @@ export interface ProviderAlertPayload {
  */
 export async function maybeDispatchProviderAlert(
   alert: ProviderAlertPayload,
-  force = false
+  force = false,
+  overrideWebhookUrl?: string
 ): Promise<{ dispatched: boolean; reason?: string }> {
   const now = Date.now();
   if (!force && now - lastWebhookDispatchedTimestamp < WEBHOOK_COOLDOWN_MS) {
@@ -122,11 +124,17 @@ export async function maybeDispatchProviderAlert(
   }
 
   const config = await getProviderAlertsConfig();
-  const webhookUrl = config.alertWebhookUrl;
+  const rawWebhookUrl = (overrideWebhookUrl || config.alertWebhookUrl || "").trim();
 
-  if (!webhookUrl) {
+  if (!rawWebhookUrl) {
     return { dispatched: false, reason: "No webhook URL configured" };
   }
+
+  const ssrfCheck = await validateSafeWebhookUrl(rawWebhookUrl);
+  if (!ssrfCheck.ok) {
+    return { dispatched: false, reason: ssrfCheck.error };
+  }
+  const webhookUrl = ssrfCheck.url;
 
   try {
     const payload = {
@@ -145,6 +153,7 @@ export async function maybeDispatchProviderAlert(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      redirect: "error",
       signal: AbortSignal.timeout(6000),
     });
 

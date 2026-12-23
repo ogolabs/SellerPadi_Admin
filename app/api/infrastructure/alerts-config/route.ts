@@ -7,6 +7,7 @@ import {
   maybeDispatchProviderAlert,
   IProviderAlertsSettings,
 } from "@/lib/provider-alerts";
+import { validateSafeWebhookUrl } from "@/lib/ssrf";
 
 async function authenticateAdmin(): Promise<{ authorized: boolean; email?: string }> {
   const cookieStore = await cookies();
@@ -82,13 +83,15 @@ export async function PATCH(req: NextRequest) {
 
     if (body.alertWebhookUrl !== undefined) {
       const url = typeof body.alertWebhookUrl === "string" ? body.alertWebhookUrl.trim() : null;
-      if (url && !/^https?:\/\//i.test(url)) {
-        return NextResponse.json(
-          { error: "Webhook URL must begin with http:// or https://" },
-          { status: 400 }
-        );
+      if (url) {
+        const ssrfCheck = await validateSafeWebhookUrl(url);
+        if (!ssrfCheck.ok) {
+          return NextResponse.json({ error: ssrfCheck.error }, { status: 400 });
+        }
+        updates.alertWebhookUrl = ssrfCheck.url;
+      } else {
+        updates.alertWebhookUrl = null;
       }
-      updates.alertWebhookUrl = url || null;
     }
 
     if (body.alertEmailRecipient !== undefined) {
@@ -134,6 +137,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const ssrfCheck = await validateSafeWebhookUrl(targetUrl);
+    if (!ssrfCheck.ok) {
+      return NextResponse.json({ error: ssrfCheck.error }, { status: 400 });
+    }
+
     const testPayload = {
       serviceName: "SellerPadi Alert Subsystem",
       level: "warning" as const,
@@ -142,13 +150,8 @@ export async function POST(req: NextRequest) {
       threshold: "N/A",
     };
 
-    // Temporarily point to target URL if testing an unsaved URL
-    const originalUrl = config.alertWebhookUrl;
-    if (body.webhookUrl && body.webhookUrl !== originalUrl) {
-      await updateProviderAlertsConfig({ alertWebhookUrl: targetUrl }, auth.email);
-    }
-
-    const dispatchResult = await maybeDispatchProviderAlert(testPayload, true);
+    // Pass target URL directly without overwriting the saved alert webhook configuration
+    const dispatchResult = await maybeDispatchProviderAlert(testPayload, true, ssrfCheck.url);
 
     if (!dispatchResult.dispatched) {
       return NextResponse.json(

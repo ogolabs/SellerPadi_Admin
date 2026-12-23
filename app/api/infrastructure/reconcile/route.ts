@@ -32,11 +32,18 @@ export async function POST() {
       ? process.env.FRONTEND_INTERNAL_URL || null
       : "http://localhost:3000";
 
+    const cronSecret = (process.env.CRON_SECRET || "").trim();
+    if (!cronSecret) {
+      return NextResponse.json(
+        { error: "CRON_SECRET is not configured on the admin service." },
+        { status: 503 }
+      );
+    }
+
     let reconcilerReport = null;
-    const cronSecret = process.env.CRON_SECRET;
     const requestHeaders: Record<string, string> = {
       "Content-Type": "application/json",
-      ...(cronSecret ? { Authorization: `Bearer ${cronSecret}` } : {}),
+      Authorization: `Bearer ${cronSecret}`,
     };
 
     try {
