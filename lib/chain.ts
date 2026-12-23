@@ -165,8 +165,13 @@ export interface RelayerStatus {
 }
 
 export async function getRelayerStatus(latestAnchoredTxHash?: string | null): Promise<RelayerStatus> {
-  const relayerAddress = (process.env.RELAYER_ADDRESS ||
-    "0xED0fa5f6749b398DcD10A1E643cC0aBc3096bEa4") as Address;
+  const rawRelayerAddress = process.env.RELAYER_ADDRESS?.trim();
+  if (!rawRelayerAddress || !/^0x[a-fA-F0-9]{40}$/.test(rawRelayerAddress)) {
+    throw new Error(
+      "RELAYER_ADDRESS environment variable is not configured with a valid EVM address."
+    );
+  }
+  const relayerAddress = rawRelayerAddress as Address;
 
   const client = getPublicClient();
   const startTime = Date.now();
